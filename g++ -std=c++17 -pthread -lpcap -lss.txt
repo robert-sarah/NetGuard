@@ -1,0 +1,1 @@
+g++ -std=c++17 -pthread -lpcap -lssl -lcrypto netguard_elite.cpp -o netguard
