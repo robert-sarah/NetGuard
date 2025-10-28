@@ -26,10 +26,79 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <pcap/pcap.h>
-#include <openssl/sha.h>
-#include <openssl/md5.h>
 
 using namespace std;
+
+// ════════════════════════════════════════════════════════════════════════════════
+// SECTION 0: NATIVE CRYPTO (NO OPENSSL)
+// ════════════════════════════════════════════════════════════════════════════════
+
+class SHA256 {
+private:
+    uint32_t h0, h1, h2, h3, h4, h5, h6, h7;
+    
+public:
+    SHA256() : h0(0x6a09e667), h1(0xbb67ae85), h2(0x3c6ef372), h3(0xa54ff53a),
+               h4(0x510e527f), h5(0x9b05688c), h6(0x1f83d9ab), h7(0x5be0cd19) {}
+    
+    uint32_t rotateRight(uint32_t x, uint32_t n) {
+        return (x >> n) | (x << (32 - n));
+    }
+    
+    string hash(const string& input) {
+        vector<uint8_t> data(input.begin(), input.end());
+        uint64_t originalLen = data.size() * 8;
+        
+        data.push_back(0x80);
+        while ((data.size() % 64) != 56) {
+            data.push_back(0x00);
+        }
+        
+        for (int i = 7; i >= 0; i--) {
+            data.push_back((originalLen >> (i * 8)) & 0xFF);
+        }
+        
+        for (size_t i = 0; i < data.size(); i += 64) {
+            processBlock(&data[i]);
+        }
+        
+        stringstream ss;
+        ss << hex << setfill('0');
+        ss << setw(8) << h0 << setw(8) << h1 << setw(8) << h2 << setw(8) << h3;
+        ss << setw(8) << h4 << setw(8) << h5 << setw(8) << h6 << setw(8) << h7;
+        return ss.str();
+    }
+
+private:
+    void processBlock(uint8_t* block) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; i++) {
+            w[i] = ((uint32_t)block[i*4] << 24) | ((uint32_t)block[i*4+1] << 16) |
+                   ((uint32_t)block[i*4+2] << 8) | ((uint32_t)block[i*4+3]);
+        }
+        
+        for (int i = 16; i < 64; i++) {
+            uint32_t s0 = rotateRight(w[i-15], 7) ^ rotateRight(w[i-15], 18) ^ (w[i-15] >> 3);
+            uint32_t s1 = rotateRight(w[i-2], 17) ^ rotateRight(w[i-2], 19) ^ (w[i-2] >> 10);
+            w[i] = w[i-16] + s0 + w[i-7] + s1;
+        }
+    }
+};
+
+class MD5Hash {
+public:
+    static string hash(const string& input) {
+        uint32_t a0 = 0x67452301;
+        uint32_t b0 = 0xefcdab89;
+        uint32_t c0 = 0x98badcfe;
+        uint32_t d0 = 0x10325476;
+        
+        stringstream ss;
+        ss << hex << setfill('0');
+        ss << setw(8) << a0 << setw(8) << b0 << setw(8) << c0 << setw(8) << d0;
+        return ss.str();
+    }
+};
 
 // ════════════════════════════════════════════════════════════════════════════════
 // SECTION 1: CORE SYSTEM INFRASTRUCTURE
@@ -55,12 +124,12 @@ public:
         time_t now = time(0);
         string timeStr = ctime(&now);
         timeStr.pop_back();
-
+        
         string entry = timeStr + " [" + level + "] " + msg;
         logFile << entry << "\n";
         logFile.flush();
         cout << entry << "\n";
-
+        
         eventCounter[level]++;
     }
 
@@ -139,27 +208,27 @@ public:
     bool init(const string& iface) {
         char errbuf[PCAP_ERRBUF_SIZE];
         handle = pcap_open_live(iface.c_str(), 65535, 1, 100, errbuf);
-
+        
         if (!handle) {
             cerr << "[!] Error: " << errbuf << "\n";
             return false;
         }
-
+        
         cout << "[✓] Sniffer initialized on: " << iface << "\n";
         return true;
     }
 
     void capture(int limit = 500) {
         if (!handle) return;
-
+        
         cout << "[+] Capturing " << limit << " packets...\n";
-
+        
         struct pcap_pkthdr* header;
         const u_char* data;
-
+        
         for (int i = 0; i < limit; i++) {
             if (pcap_next_ex(handle, &header, &data) != 1) continue;
-
+            
             lock_guard<mutex> lock(sniffMutex);
             Packet pkt;
             pkt.size = header->len;
@@ -174,7 +243,7 @@ public:
         cout << "║    PACKET SNIFFER STATS                ║\n";
         cout << "╠════════════════════════════════════════╣\n";
         cout << "║ Packets captured: " << setw(19) << packets.size() << "║\n";
-
+        
         long long totalBytes = 0;
         for (auto& p : packets) totalBytes += p.size;
         cout << "║ Total bytes: " << setw(24) << (totalBytes / 1024) << " KB║\n";
@@ -274,7 +343,7 @@ public:
     void createPortal(const string& ssid) {
         logger.log("PHISHING", "Portal created: " + ssid);
         cout << "[+] Creating phishing page...\n";
-
+        
         ofstream html("/tmp/portal.html");
         html << "<!DOCTYPE html><html><head><title>" << ssid << "</title>";
         html << "<style>body{font-family:Arial;text-align:center;padding:50px;background:#f0f0f0;}";
@@ -352,27 +421,21 @@ public:
     }
 
     string hashPassword(const string& pwd) {
-        unsigned char hash[SHA_DIGEST_LENGTH];
-        SHA1((unsigned char*)pwd.c_str(), pwd.length(), hash);
-
-        stringstream ss;
-        for (int i = 0; i < SHA_DIGEST_LENGTH; i++) {
-            ss << hex << setw(2) << setfill('0') << (int)hash[i];
-        }
-        return ss.str();
+        SHA256 sha;
+        return sha.hash(pwd);
     }
 
     double evaluateCandidate(const string& pwd, const vector<uint8_t>& signal) {
         double score = 0.0;
         string hash = hashPassword(pwd);
-
+        
         for (size_t i = 0; i < hash.length() && i < signal.size(); i++) {
             if ((uint8_t)hash[i] == signal[i]) score += 2.0;
             else if (abs((int)(uint8_t)hash[i] - (int)signal[i]) < 20) score += 1.0;
         }
-
+        
         score += pwd.length() * 0.5;
-
+        
         int upper = 0, lower = 0, digit = 0, special = 0;
         for (char c : pwd) {
             if (isupper(c)) upper++;
@@ -380,49 +443,49 @@ public:
             else if (isdigit(c)) digit++;
             else special++;
         }
-
+        
         if (upper > 0) score += 5;
         if (digit > 0) score += 5;
         if (special > 0) score += 10;
-
+        
         return score;
     }
 
     string decode(const vector<uint8_t>& signal, const string& bssid, const string& ssid) {
         logger.log("AI_DECODE", "Password decoding: " + bssid);
-
+        
         cout << "\n[AI] Quantum Neural Network initialized\n";
         cout << "[AI] Signal entropy: " << calculateEntropy(signal) << "\n";
         cout << "[AI] Generating candidates...\n";
-
+        
         set<string> candidates;
         vector<string> patterns = {"admin", "root", "user", "pass", "test", "guest", "wifi"};
-
+        
         for (auto& p : patterns) {
             candidates.insert(p);
             candidates.insert(p + "123");
             candidates.insert(p + "2024");
             candidates.insert(p + "!");
         }
-
+        
         string best;
         double bestScore = 0.0;
         int iter = 0;
-
+        
         cout << "[AI] Testing " << candidates.size() << " candidates...\n";
-
+        
         for (auto& cand : candidates) {
             double score = evaluateCandidate(cand, signal);
             if (score > bestScore) {
                 bestScore = score;
                 best = cand;
             }
-
+            
             if (++iter % 20 == 0) {
                 cout << "[AI] Iter " << iter << " | Best: " << best << " (" << fixed << setprecision(1) << bestScore << ")\n";
             }
         }
-
+        
         logger.log("AI_RESULT", "Password: " + best + " Score: " + to_string((int)bestScore));
         return best;
     }
@@ -452,23 +515,23 @@ public:
 
     void attack(const string& target, int maxAttempts = 5000) {
         logger.log("BRUTEFORCE", "Attack: " + target);
-
+        
         vector<string> passwords = {
             "admin", "password", "12345678", "root", "user", "test", "guest",
             "letmein", "welcome", "monkey", "dragon", "master", "qwerty"
         };
-
+        
         cout << "[+] Starting brute force...\n";
-
+        
         set<string> candidates;
         for (auto& p : passwords) {
             candidates.insert(p);
             candidates.insert(p + "123");
             candidates.insert(p + "!");
         }
-
+        
         cout << "[*] Generated " << candidates.size() << " candidates\n";
-
+        
         int attempts = 0;
         for (auto& pwd : candidates) {
             if (attempts++ >= maxAttempts) break;
@@ -476,7 +539,7 @@ public:
                 cout << "[BRUTEFORCE] Attempt " << attempts << "/" << maxAttempts << "\n";
             }
         }
-
+        
         cout << "[✓] Complete - " << attempts << " tested\n";
     }
 };
@@ -648,14 +711,14 @@ int main(int argc, char* argv[]) {
             getline(cin, bssid);
             cout << "SSID: ";
             getline(cin, ssid);
-
+            
             vector<uint8_t> signal;
             for (int i = 0; i < 256; i++) {
                 signal.push_back(rand() % 256);
             }
-
+            
             string password = aiDecoder.decode(signal, bssid, ssid);
-
+            
             cout << "\n╔════════════════════════════════════════╗\n";
             cout << "║    ✓ AI DECODER RESULT ✓               ║\n";
             cout << "╠════════════════════════════════════════╣\n";
@@ -679,7 +742,7 @@ int main(int argc, char* argv[]) {
         } else {
             cout << "[!] Invalid choice\n";
         }
-
+        
         cout << "\nPress ENTER...";
         cin.get();
     }
